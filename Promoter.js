@@ -95,8 +95,12 @@ function signatureForCommand(command, defaults) {
 }
 
 function signature(bind, defaults) {
-  if (!bind || bind.dispatcher !== "exec") return null
-  return signatureForCommand(bind.arg, defaults)
+  if (!bind) return null
+  if (bind.dispatcher === "lua") {
+    var panel = /^hl\.dsp\.global\(["']omarchy:panel\.(omarchy\.[a-z0-9_-]+)["']\)$/.exec(bind.arg || "")
+    return panel ? { kind: "layer", value: panel[1].replace(".", "-"), cmd: "omarchy-shell" } : null
+  }
+  return bind.dispatcher === "exec" ? signatureForCommand(bind.arg, defaults) : null
 }
 
 // Decorate raw exporter output with signatures and a modifier count.
