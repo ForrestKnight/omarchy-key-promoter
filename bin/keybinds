@@ -31,6 +31,12 @@ records() {
 
 default_browser() {
   local id
+  # Omarchy 4.6+ registers its omarchy-browser.desktop wrapper as the system
+  # default; ask Omarchy which real browser sits behind it.
+  if command -v omarchy-cmd-default-browser >/dev/null; then
+    id=$(omarchy-cmd-default-browser 2>/dev/null)
+    [[ -n $id ]] && { printf '%s' "${id%.desktop}"; return; }
+  fi
   id=$(env -u BROWSER xdg-settings get default-web-browser 2>/dev/null)
   [[ -z $id ]] && id=$(xdg-mime query default x-scheme-handler/https 2>/dev/null)
   printf '%s' "${id%.desktop}"
@@ -41,7 +47,24 @@ default_editor() {
   if [[ -f $file ]]; then head -n1 "$file"; else printf 'nvim'; fi
 }
 
-records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" '
+# What each omarchy-launch-* wrapper really starts. Omarchy 4.6 routes many
+# binds through such scripts (spotify, files, signal, 1password...), and a
+# script may pick a native app or a web app at runtime, so every branch is kept:
+# { "omarchy-launch-spotify": ["omarchy-launch-or-focus spotify \"uwsm-app -- /usr/bin/spotify\"", ...] }
+launchers() {
+  local name path
+  grep -oE 'omarchy-launch-[A-Za-z0-9_-]+' | sort -u | while read -r name; do
+    path=$(command -v "$name") || continue
+    [[ -f $path ]] || continue
+    grep -oE '(omarchy-launch-or-focus-webapp|omarchy-launch-or-focus-tui|omarchy-launch-or-focus|omarchy-launch-webapp|omarchy-launch-tui|uwsm-app --) [^;|&]+' "$path" |
+      jq -R --arg n "$name" '{ name: $n, line: (. | sub("\\s+$"; "")) }'
+  done | jq -s 'reduce .[] as $e ({}; .[$e.name] += [$e.line])'
+}
+
+recs=$(records)
+
+printf '%s\n' "$recs" | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" \
+  --argjson launchers "$(printf '%s\n' "$recs" | launchers || echo '{}')" '
   {
     binds: [
       inputs
@@ -55,5 +78,5 @@ records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_edit
           arg: ($f[2:] | join("\t"))
         }
     ],
-    defaults: { browser: $browser, editor: $editor }
+    defaults: { browser: $browser, editor: $editor, launchers: $launchers }
   }'

@@ -90,8 +90,33 @@ function signatureForCommand(command, defaults) {
     }
     return null
   }
-  if (t0.indexOf("omarchy-") === 0) return { kind: "cmd", cmd: t0 }
+  if (t0.indexOf("omarchy-") === 0) {
+    var sig = { kind: "cmd", cmd: t0 }
+    var alts = launcherTargets(t0, d)
+    if (alts.length) sig.alts = alts
+    return sig
+  }
   return { kind: "app", value: t0.toLowerCase(), cmd: t0 }
+}
+
+// Windows an omarchy-launch-* wrapper may open, from the lines bin/keybinds
+// read out of the script. The bind keeps kind "cmd" so the process scan still
+// sees the script itself; these only widen what matchWindow accepts.
+function launcherTargets(script, defaults) {
+  var lines = defaults && defaults.launchers ? defaults.launchers[script] : null
+  if (!Array.isArray(lines)) return []
+  // Resolve without launchers: a wrapper calling another must not loop.
+  var plain = {}
+  for (var k in defaults) if (k !== "launchers") plain[k] = defaults[k]
+  var out = []
+  for (var i = 0; i < lines.length; i++) {
+    var s = signatureForCommand(lines[i], plain)
+    if (!s || (s.kind !== "app" && s.kind !== "webapp" && s.kind !== "tui")) continue
+    var key = s.kind === "webapp" ? s.host : s.value
+    if (!key || key.indexOf("$") !== -1) continue // e.g. uwsm-app -- "$editor"
+    out.push(s)
+  }
+  return out
 }
 
 function signature(bind, defaults) {
@@ -166,21 +191,28 @@ function matchWindow(binds, cls, entry) {
 
   var found = []
   for (var i = 0; i < binds.length; i++) {
-    var s = binds[i].sig
-    if (!s) continue
+    var sig = binds[i].sig
+    if (!sig) continue
+    var sigs = [sig].concat(sig.alts || [])
     var score = 0
-    if (s.kind === "app" && s.value) {
-      if (s.value === c) score = 20
-      else if (entryCmd && s.value === entryCmd) score = 15
-      else if (entryId && s.value === entryId) score = 12
-    } else if (s.kind === "tui") {
-      if (s.value === c) score = 25
-    } else if (s.kind === "webapp" && web) {
-      if (web[1].toLowerCase() === s.host) score = (web[2].toLowerCase() === s.path) ? 30 : 8
-    }
+    for (var j = 0; j < sigs.length; j++) score = Math.max(score, windowScore(sigs[j], c, entryCmd, entryId, web))
     if (score) found.push({ score: score, bind: binds[i] })
   }
   return pick(found)
+}
+
+function windowScore(s, c, entryCmd, entryId, web) {
+  if (s.kind === "app" && s.value) {
+    var v = basename(s.value)
+    if (v === c) return 20
+    if (entryCmd && v === entryCmd) return 15
+    if (entryId && v === entryId) return 12
+  } else if (s.kind === "tui") {
+    if (s.value === c) return 25
+  } else if (s.kind === "webapp" && web) {
+    if (web[1].toLowerCase() === s.host) return (web[2].toLowerCase() === s.path) ? 30 : 8
+  }
+  return 0
 }
 
 // A shell layer (emoji picker, clipboard manager, ...) opened.
