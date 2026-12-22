@@ -6,21 +6,22 @@ import "Promoter.js" as Promoter
 
 // Key Promoter for Omarchy.
 //
-// Watches for the moment the Omarchy menu closes and, for a short window
-// afterwards, checks whether what happened next already has a keybinding:
-// a window opened (app or web app), a shell layer opened (emojis, clipboard),
-// or an omarchy-* script started (screenshot, color picker, lock). If so, it
-// shows the shortcut in a small themed toast.
+// Watches for the moment the Omarchy menu (or the Apps grid it opens) closes
+// and, for a short window afterwards, checks whether what happened next
+// already has a keybinding: a window opened (app or web app), a shell layer
+// opened (emojis, clipboard), or an omarchy-* script started (screenshot,
+// color picker, lock). If so, it shows the shortcut in a small themed toast.
 //
 // The menu closing is not enough on its own: dismissing it with Escape and
 // then pressing a shortcut looks the same from Hyprland's side. So a launch
 // also has to show it came from the shell, not from a keybinding:
-//   - windows: the menu's app list is the only thing in Omarchy that starts
-//     apps through `uwsm-app -- gtk-launch`, which systemd registers as a
-//     scope named app-*-gtk\x2dlaunch-*.scope. inotify on the app slice sees
-//     that scope appear before the window does. (Walking from the window back
-//     to a process would not work: a Chromium window belongs to the browser
-//     that was already running, however it was asked for.)
+//   - windows: the shell's app launchers (the menu's app list, the Apps grid,
+//     dock icons) start apps through `uwsm-app -- gtk-launch`, which systemd
+//     registers as a scope named app-*-gtk\x2dlaunch-*.scope; keybindings
+//     never do. inotify on the app slice sees that scope appear before the
+//     window does. (Walking from the window back to a process would not
+//     work: a Chromium window belongs to the browser that was already
+//     running, however it was asked for.)
 //   - scripts: a process the shell started inherits the shell's environment,
 //     and omarchy-launch-shell sets QS_* variables Hyprland's never has.
 //   - layers (emojis, clipboard): no trace survives, so these still rely on
@@ -149,7 +150,7 @@ Item {
       var name = String(event.name)
       var data = String(event.data)
       if (name === "configreloaded") { bindsProc.running = true; return }
-      if (name === "closelayer") { if (data === "omarchy-menu") service.arm(); return }
+      if (name === "closelayer") { if (Promoter.isLauncherLayer(data)) service.arm(); return }
       if (!service.armed()) return
       if (name === "openwindow") {
         var parts = event.parse(4)
@@ -158,8 +159,9 @@ Item {
         var hit = Promoter.matchWindow(service.binds, cls, entry)
         if (hit && service.fromLauncher()) service.promote(hit)
       } else if (name === "openlayer") {
-        // The menu reopened (submenu, launcher); wait for what it does next.
-        if (data === "omarchy-menu") { service.disarm(); return }
+        // The menu reopened (submenu, launcher) or handed over to the Apps
+        // grid; wait for what that does next.
+        if (Promoter.isLauncherLayer(data)) { service.disarm(); return }
         var layerHit = Promoter.matchLayer(service.binds, data)
         if (layerHit) service.promote(layerHit)
       }

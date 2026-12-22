@@ -196,6 +196,14 @@ function matchWindow(binds, cls, entry) {
   return pick(found)
 }
 
+// Shell layers you launch things from instead of pressing a shortcut: the
+// Omarchy menu, and the Apps grid its "Apps" entry opens (omarchy.dock apps).
+var LAUNCHER_LAYERS = ["omarchy-menu", "omarchy-dock-apps"]
+
+function isLauncherLayer(namespace) {
+  return LAUNCHER_LAYERS.indexOf(String(namespace || "")) !== -1
+}
+
 // A shell layer (emoji picker, clipboard manager, ...) opened.
 function matchLayer(binds, namespace) {
   var ns = String(namespace || "").toLowerCase()
