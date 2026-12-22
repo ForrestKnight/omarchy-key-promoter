@@ -7,7 +7,7 @@
 #
 # {
 #   "binds": [{ "combo": "SUPER + B", "description": "Browser", "dispatcher": "exec", "arg": "uwsm-app -- chromium" }],
-#   "defaults": { "browser": "chromium", "editor": "nvim" }
+#   "defaults": { "browser": "chromium", "editor": "plain", "terminal": "com.mitchellh.ghostty" }
 # }
 
 set -o pipefail
@@ -43,12 +43,40 @@ default_browser() {
   printf '%s' "${id%.desktop}"
 }
 
-default_editor() {
-  local file="$HOME/.local/state/omarchy/defaults/editor"
-  if [[ -f $file ]]; then head -n1 "$file"; else printf 'nvim'; fi
+# Desktop id of the default terminal from xdg-terminals.list (what
+# omarchy-launch-terminal starts), e.g. com.mitchellh.ghostty. Terminal desktop
+# ids match their window classes.
+default_terminal() {
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}" desktop list line
+  local -a desktops lists=()
+  IFS=: read -ra desktops <<<"${XDG_CURRENT_DESKTOP:-}"
+  for desktop in "${desktops[@]}"; do
+    [[ -n $desktop ]] && lists+=("$dir/${desktop,,}-xdg-terminals.list")
+  done
+  lists+=("$dir/xdg-terminals.list")
+  for list in "${lists[@]}"; do
+    [[ -r $list ]] || continue
+    while IFS= read -r line || [[ -n $line ]]; do
+      line=${line%$'\r'}
+      line=${line#"${line%%[![:space:]]*}"}
+      [[ -z $line || $line == [#/-]* ]] && continue
+      line=${line#+}
+      if [[ $line == *.desktop ]]; then printf '%s' "${line%.desktop}"; return; fi
+    done <"$list"
+  done
 }
 
-records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" '
+# Mirrors omarchy-launch-editor: the saved default, else Omarchy's Plain,
+# falling back to nvim when the chosen editor isn't installed.
+default_editor() {
+  local file="$HOME/.local/state/omarchy/defaults/editor" editor
+  if [[ -f $file ]]; then read -r editor <"$file"; else editor=plain; fi
+  [[ $editor == sublime_text ]] && editor=subl
+  command -v "$editor" >/dev/null 2>&1 || editor=nvim
+  printf '%s' "${editor##*/}"
+}
+
+records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" --arg terminal "$(default_terminal)" '
   {
     binds: [
       inputs
@@ -62,5 +90,5 @@ records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_edit
           arg: ($f[2:] | join("\t"))
         }
     ],
-    defaults: { browser: $browser, editor: $editor }
+    defaults: { browser: $browser, editor: $editor, terminal: $terminal }
   }'

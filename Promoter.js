@@ -80,7 +80,19 @@ function signatureForCommand(command, defaults) {
   }
   if (t0 === "omarchy-launch-browser") return { kind: "app", value: String(d.browser || "").toLowerCase(), cmd: t0 }
   if (t0 === "omarchy-launch-nautilus" || t0 === "omarchy-launch-nautilus-cwd") return { kind: "app", value: "nautilus", cmd: t0 }
-  if (t0 === "omarchy-launch-terminal") return { kind: "cmd", cmd: t0 }
+  // omarchy-launch-terminal execs the terminal at once, so the script is gone
+  // before a process scan can see it: match the default terminal's window.
+  if (t0 === "omarchy-launch-terminal") {
+    return d.terminal ? { kind: "app", value: String(d.terminal).toLowerCase(), cmd: t0 } : { kind: "cmd", cmd: t0 }
+  }
+  // omarchy-launch-editor also execs at once: match the editor's window.
+  // Terminal editors open through omarchy-launch-tui as org.omarchy.<editor>.
+  if (t0 === "omarchy-launch-editor") {
+    var ed = String(d.editor || "").toLowerCase()
+    if (!ed) return { kind: "cmd", cmd: t0 }
+    if (/^(nvim|vim|vi|nano|micro|hx|helix|fresh)$/.test(ed)) return { kind: "tui", value: "org.omarchy." + ed, cmd: t0 }
+    return { kind: "app", value: ed, cmd: t0 }
+  }
   if (t0.indexOf("omarchy-menu") === 0) return { kind: "menu", cmd: t0 }
   if (t0 === "omarchy-shell") {
     for (var i = 1; i < tokens.length; i++) {
