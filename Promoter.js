@@ -79,8 +79,21 @@ function signatureForCommand(command, defaults) {
     return inner || (tokens[1] ? { kind: "app", value: String(tokens[1]).toLowerCase(), cmd: t0 } : null)
   }
   if (t0 === "omarchy-launch-browser") return { kind: "app", value: String(d.browser || "").toLowerCase(), cmd: t0 }
-  if (t0 === "omarchy-launch-nautilus" || t0 === "omarchy-launch-nautilus-cwd") return { kind: "app", value: "nautilus", cmd: t0 }
-  if (t0 === "omarchy-launch-terminal") return { kind: "cmd", cmd: t0 }
+  // The nautilus names are Omarchy's old aliases for the files launchers.
+  if (/^omarchy-launch-(files|nautilus)(-cwd)?$/.test(t0)) return { kind: "app", value: "folio", cmd: t0 }
+  // These exec the app at once, so the script is gone before a process scan
+  // can see it: match the default app's window instead. Only for a bare launch:
+  // with arguments (a command, a file) the bind does something more specific.
+  if (t0 === "omarchy-launch-terminal" && tokens.length === 1 && d.terminal) {
+    return { kind: "app", value: String(d.terminal).toLowerCase(), cmd: t0 }
+  }
+  if (t0 === "omarchy-launch-editor" && tokens.length === 1 && d.editor) {
+    var ed = String(d.editor).toLowerCase()
+    // terminal_editors in omarchy-launch-editor: these open through
+    // omarchy-launch-tui as org.omarchy.<editor>.
+    if (/^(nvim|vim|vi|nano|micro|hx|helix|fresh)$/.test(ed)) return { kind: "tui", value: "org.omarchy." + ed, cmd: t0 }
+    return { kind: "app", value: ed, cmd: t0 }
+  }
   if (t0.indexOf("omarchy-menu") === 0) return { kind: "menu", cmd: t0 }
   if (t0 === "omarchy-shell") {
     for (var i = 1; i < tokens.length; i++) {
@@ -183,6 +196,14 @@ function matchWindow(binds, cls, entry) {
   return pick(found)
 }
 
+// Shell layers you launch things from instead of pressing a shortcut: the
+// Omarchy menu, and the Apps grid its "Apps" entry opens (omarchy.dock apps).
+var LAUNCHER_LAYERS = ["omarchy-menu", "omarchy-dock-apps"]
+
+function isLauncherLayer(namespace) {
+  return LAUNCHER_LAYERS.indexOf(String(namespace || "")) !== -1
+}
+
 // A shell layer (emoji picker, clipboard manager, ...) opened.
 function matchLayer(binds, namespace) {
   var ns = String(namespace || "").toLowerCase()
@@ -196,7 +217,7 @@ function matchLayer(binds, namespace) {
 }
 
 // Name of a systemd unit uwsm created for `uwsm-app -- gtk-launch ...`, which
-// is how the shell's app list (and nothing else in Omarchy) starts apps.
+// is how the shell's app launchers (menu, Apps grid, dock) start apps.
 // systemd escapes the hyphen: app-Hyprland-gtk\x2dlaunch-0b3dedd1.scope
 function isLauncherScope(unitName) {
   return /gtk(\\x2d|-)launch/i.test(String(unitName || ""))

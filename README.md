@@ -44,7 +44,8 @@ config it touches is its own inline entry in `shell.json`, and only when you edi
 ## How it decides to speak up
 
 The plugin never sees key presses. It listens to Hyprland events and only pays
-attention for a few seconds after the Omarchy menu closes. In that window:
+attention for a few seconds after the Omarchy menu closes (or the Apps grid, which the
+menu's **Apps** entry opens). In that window:
 
 | What happened next                       | Matched against                                    |
 |------------------------------------------|----------------------------------------------------|
@@ -59,12 +60,16 @@ Closing the menu alone is not proof the menu did it: dismissing it with Escape a
 pressing a shortcut right away looks identical in Hyprland's event stream. So the launch
 also has to show it came from the shell:
 
-- **Windows.** The menu's app list is the only thing in Omarchy that starts apps through
-  `uwsm-app -- gtk-launch`, and systemd registers that as a scope named
-  `app-*-gtk\x2dlaunch-*.scope`. An `inotifywait` on the user's `app-graphical.slice`
-  cgroup directory sees that scope appear a moment before the window does. No scope, no
-  toast. (Tracing the window back to a process would not work: a new Chromium window
-  belongs to the browser that was already running, however it was asked for.)
+- **Windows.** The shell's app launchers (the menu's app list, the Apps grid, dock icons)
+  start apps through `uwsm-app -- gtk-launch`, and systemd registers that as a scope named
+  `app-*-gtk\x2dlaunch-*.scope`; keybindings never do. An `inotifywait` on the user's
+  `app-graphical.slice` cgroup directory sees that scope appear a moment before the window
+  does. No scope, no toast. Terminal apps (btop, Neovim) are the exception: the shell
+  starts them through `omarchy-launch-tui`, as keybindings do, so for any other scope the
+  plugin checks the processes inside for the shell's environment, as for scripts below.
+  (Tracing the window back to a process would not work: a new
+  Chromium window belongs to the browser that was already running, however it was asked
+  for.)
 - **Scripts.** A process the shell started inherits the shell's environment, which
   `omarchy-launch-shell` marks with `QS_*` variables Hyprland's own environment never has.
   The process scan only counts `omarchy-*` scripts that carry the marker.
@@ -120,8 +125,12 @@ Workspace switches and other things done by clicking the bar. Bar widgets are fi
 code, so a plugin can't see those clicks; the same goes for menu actions that neither open
 a window nor leave a process behind (nightlight toggle finishes before we can look).
 
-Shell layers opened by shortcut within a few seconds of dismissing the menu with Escape can
-still be misattributed to the menu; windows and scripts no longer are.
+Shell layers opened by shortcut within a few seconds of dismissing the menu (or the Apps
+grid) with Escape can still be misattributed to the menu; windows and scripts no longer are.
+
+The Apps grid's own shortcut (SUPER ALT + SPACE) can't be promoted when you open the grid
+from the menu: it is bound to a Hyprland global, not an `exec` command, so there is no
+launch to match.
 
 ## License
 

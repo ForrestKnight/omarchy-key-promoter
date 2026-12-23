@@ -7,7 +7,7 @@
 #
 # {
 #   "binds": [{ "combo": "SUPER + B", "description": "Browser", "dispatcher": "exec", "arg": "uwsm-app -- chromium" }],
-#   "defaults": { "browser": "chromium", "editor": "nvim" }
+#   "defaults": { "browser": "chromium", "editor": "plain", "terminal": "com.mitchellh.ghostty" }
 # }
 
 set -o pipefail
@@ -29,19 +29,35 @@ records() {
   fi
 }
 
+# Desktop id of the default browser. omarchy-cmd-default-browser sees through
+# Omarchy's own omarchy-browser.desktop wrapper; without it, ask xdg directly.
 default_browser() {
   local id
-  id=$(env -u BROWSER xdg-settings get default-web-browser 2>/dev/null)
+  id=$(omarchy-cmd-default-browser 2>/dev/null)
+  [[ -z $id ]] && id=$(env -u BROWSER xdg-settings get default-web-browser 2>/dev/null)
   [[ -z $id ]] && id=$(xdg-mime query default x-scheme-handler/https 2>/dev/null)
   printf '%s' "${id%.desktop}"
 }
 
-default_editor() {
-  local file="$HOME/.local/state/omarchy/defaults/editor"
-  if [[ -f $file ]]; then head -n1 "$file"; else printf 'nvim'; fi
+# Desktop id of the default terminal, e.g. com.mitchellh.ghostty. Terminal
+# desktop ids match their window classes.
+default_terminal() {
+  local id
+  id=$(xdg-terminal-exec --print-id 2>/dev/null)
+  id=${id%%:*} # drop a desktop action (foo.desktop:Action)
+  printf '%s' "${id%.desktop}"
 }
 
-records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" '
+# The editor omarchy-launch-editor starts: the default, or nvim when that
+# isn't installed.
+default_editor() {
+  local editor
+  editor=$(omarchy-default-editor 2>/dev/null)
+  command -v "$editor" >/dev/null 2>&1 || editor=nvim
+  printf '%s' "${editor##*/}"
+}
+
+records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" --arg terminal "$(default_terminal)" '
   {
     binds: [
       inputs
@@ -55,5 +71,5 @@ records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_edit
           arg: ($f[2:] | join("\t"))
         }
     ],
-    defaults: { browser: $browser, editor: $editor }
+    defaults: { browser: $browser, editor: $editor, terminal: $terminal }
   }'
