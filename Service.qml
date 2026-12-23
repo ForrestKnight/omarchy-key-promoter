@@ -19,7 +19,9 @@ import "Promoter.js" as Promoter
 //     dock icons) start apps through `uwsm-app -- gtk-launch`, which systemd
 //     registers as a scope named app-*-gtk\x2dlaunch-*.scope; keybindings
 //     never do. inotify on the app slice sees that scope appear before the
-//     window does. (Walking from the window back to a process would not
+//     window does. Terminal apps (btop, nvim) go through omarchy-launch-tui
+//     instead, just as keybindings do, so any other scope is checked for the
+//     shell's environment, like scripts below. (Walking from the window back to a process would not
 //     work: a Chromium window belongs to the browser that was already
 //     running, however it was asked for.)
 //   - scripts: a process the shell started inherits the shell's environment,
@@ -73,6 +75,9 @@ Item {
   property bool launchWatchOk: false
   property int launchWatchRetries: 0
   property double launcherAt: 0
+  // Scopes waiting for scopeProc, and a window that opened while it was busy.
+  property var pendingScopes: []
+  property var pendingHit: null
 
   function applySettings(raw) {
     try {
@@ -125,13 +130,30 @@ Item {
 
   function disarm() {
     armedAt = 0
+    pendingHit = null
     psTimer.stop()
   }
 
-  // Did the menu's app list launch something since (just before) it closed?
+  // Did the menu or Apps grid launch something since (just before) it closed?
   // Without a working watcher this cannot be known, so fall back to timing.
   function fromLauncher() {
     return !launchWatchOk || launcherAt >= armedAt - 1000
+  }
+
+  // A scope appeared under the app slice. gtk-launch names its own; for any
+  // other, look at the environment of what runs inside.
+  function scopeCreated(unit) {
+    if (Promoter.isLauncherScope(unit)) { launcherAt = Date.now(); return }
+    if (!shellMarker || !/\.scope$/.test(unit)) return
+    pendingScopes = pendingScopes.concat([unit])
+    checkScopes()
+  }
+
+  function checkScopes() {
+    if (scopeProc.running || !pendingScopes.length) return
+    scopeProc.command = scopeProc.script.concat([shellMarker, appSlice], pendingScopes)
+    pendingScopes = []
+    scopeProc.running = true
   }
 
   function promote(bind) {
@@ -157,7 +179,9 @@ Item {
         var cls = parts.length > 2 ? parts[2] : ""
         var entry = cls ? DesktopEntries.heuristicLookup(cls) : null
         var hit = Promoter.matchWindow(service.binds, cls, entry)
-        if (hit && service.fromLauncher()) service.promote(hit)
+        if (!hit) return
+        if (service.fromLauncher()) service.promote(hit)
+        else if (scopeProc.running) service.pendingHit = hit
       } else if (name === "openlayer") {
         // The menu reopened (submenu, launcher) or handed over to the Apps
         // grid; wait for what that does next.
@@ -212,9 +236,41 @@ Item {
       else console.warn("key-promoter: launch watcher gave up; falling back to the time window alone")
     }
     stdout: SplitParser {
-      onRead: function(line) { if (Promoter.isLauncherScope(line)) service.launcherAt = Date.now() }
+      onRead: function(line) { service.scopeCreated(line) }
     }
     stderr: StdioCollector { onStreamFinished: if (text.length) console.warn("key-promoter inotifywait:", text) }
+  }
+
+  // Exits 0 if the shell started any of the given scopes, i.e. a process in one
+  // carries the shell marker. A scope is created just before its process joins
+  // it, hence the short wait.
+  Process {
+    id: scopeProc
+    readonly property var script: ["bash", "-c", [
+      "marker=$1 slice=$2; shift 2",
+      "for unit in \"$@\"; do",
+      "  for try in {1..20}; do",
+      "    pids=$(cat \"$slice/$unit/cgroup.procs\" 2>/dev/null) || break",
+      "    [ -n \"$pids\" ] && break",
+      "    sleep 0.02",
+      "  done",
+      "  for pid in $pids; do",
+      "    grep -qsz \"^$marker=\" \"/proc/$pid/environ\" && exit 0",
+      "  done",
+      "done",
+      "exit 1"
+    ].join("\n"), "scope-check"]
+    onExited: function(exitCode) {
+      var hit = service.pendingHit
+      service.pendingHit = null
+      if (exitCode === 0) {
+        service.launcherAt = Date.now()
+        if (hit && service.armed()) service.promote(hit)
+      } else if (service.pendingScopes.length) {
+        service.pendingHit = hit
+      }
+      Qt.callLater(service.checkScopes)
+    }
   }
 
   Timer {

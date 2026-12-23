@@ -64,7 +64,10 @@ also has to show it came from the shell:
   start apps through `uwsm-app -- gtk-launch`, and systemd registers that as a scope named
   `app-*-gtk\x2dlaunch-*.scope`; keybindings never do. An `inotifywait` on the user's
   `app-graphical.slice` cgroup directory sees that scope appear a moment before the window
-  does. No scope, no toast. (Tracing the window back to a process would not work: a new
+  does. No scope, no toast. Terminal apps (btop, Neovim) are the exception: the shell
+  starts them through `omarchy-launch-tui`, as keybindings do, so for any other scope the
+  plugin checks the processes inside for the shell's environment, as for scripts below.
+  (Tracing the window back to a process would not work: a new
   Chromium window belongs to the browser that was already running, however it was asked
   for.)
 - **Scripts.** A process the shell started inherits the shell's environment, which
