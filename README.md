@@ -1,7 +1,7 @@
 # Omarchy Key Promoter
 
 [Key Promoter X](https://plugins.jetbrains.com/plugin/9792-key-promoter-x), but for your desktop.
-Reach for the Omarchy menu to do something that already has a keybinding, and a small
+Launch something from the menu, the dock or the app grid that already has a keybinding, and a small
 toast shows you the shortcut. It uses **your** bindings, not Omarchy's defaults,
 so every override in `~/.config/hypr/bindings.lua` is reflected.
 
@@ -37,42 +37,30 @@ want a clean slate.
 ## Dependencies and privileges
 
 Nothing beyond a stock Omarchy install: `omarchy-menu-keybindings`, `hyprctl`, `jq`, `ps`,
-`inotifywait` (inotify-tools, in Omarchy's base packages). No sudo, no network; the only
+`setpriv`, `inotifywait` (inotify-tools, in Omarchy's base packages). No sudo, no network; the only
 long-lived helper is one `inotifywait` watching a cgroup directory, see below. It never edits Hyprland or shell configuration; the only
 config it touches is its own inline entry in `shell.json`, and only when you edit it.
 
 ## How it decides to speak up
 
-The plugin never sees key presses. It listens to Hyprland events and only pays
-attention for a few seconds after the Omarchy menu closes. In that window:
+The plugin never sees key presses. Every start has to show it came from the shell and not
+from the keybinding itself:
 
-| What happened next                       | Matched against                                    |
-|------------------------------------------|----------------------------------------------------|
-| A window opened (app or web app)         | binds that launch that app / `--app=` URL          |
-| A shell layer opened (emojis, clipboard) | binds that toggle that shell plugin                |
-| An `omarchy-*` script started            | binds that run that script (screenshot, lock, ...) |
+| What happened                                   | How it is recognized                                                        |
+|-------------------------------------------------|-----------------------------------------------------------------------------|
+| An app was launched (menu, dock, app grid)      | the `gtk-launch` scope Omarchy starts it in, which names the desktop entry  |
+| A terminal app or launcher script opened a window | the window's process is new and carries the shell's `QS_*` variables       |
+| An `omarchy-*` script started from the menu     | the same variables, in the process table shortly after the menu closes      |
+| A shell layer opened (emojis, clipboard)        | it opened shortly after the menu closed (no better evidence exists)         |
 
-Nothing happened, or the menu was dismissed with Escape: no toast. Launching with the
-keybinding itself never triggers a toast, because the menu wasn't involved.
-
-Closing the menu alone is not proof the menu did it: dismissing it with Escape and then
-pressing a shortcut right away looks identical in Hyprland's event stream. So the launch
-also has to show it came from the shell:
-
-- **Windows.** The menu's app list is the only thing in Omarchy that starts apps through
-  `uwsm-app -- gtk-launch`, and systemd registers that as a scope named
-  `app-*-gtk\x2dlaunch-*.scope`. An `inotifywait` on the user's `app-graphical.slice`
-  cgroup directory sees that scope appear a moment before the window does. No scope, no
-  toast. (Tracing the window back to a process would not work: a new Chromium window
-  belongs to the browser that was already running, however it was asked for.)
-- **Scripts.** A process the shell started inherits the shell's environment, which
-  `omarchy-launch-shell` marks with `QS_*` variables Hyprland's own environment never has.
-  The process scan only counts `omarchy-*` scripts that carry the marker.
-- **Layers** (emojis, clipboard) leave no trace either way, so those still rely on the
-  time window alone.
-
-If the watcher cannot run or the marker is absent, the plugin falls back to the time window.
-`omarchy-shell key-promoter state` shows which checks are active.
+- **Apps.** Omarchy starts apps through `uwsm-app -- gtk-launch -- <id>.desktop`, and
+  keybindings never do. `bin/launches` watches the user's `app-graphical.slice` cgroup for
+  that scope and reads the id from its command line, so the toast does not wait for a window:
+  slow apps and apps that are only brought to the front count too. The entry's command and
+  each bind's command are then resolved the same way, so wrappers agree with what they wrap
+  (`omarchy-browser.desktop`, `omarchy-launch-files`, the default terminal and editor).
+- **Fallback.** If the watcher cannot run, windows are matched for a short time after the
+  menu closes instead. `omarchy-shell key-promoter state` shows which checks are active.
 
 When several bindings do the same thing, the one with the fewest modifiers wins.
 Media keys (`XF86Calculator`, `XF86Mail`, ...) are never promoted: they are labeled hardware
@@ -90,7 +78,7 @@ Inline on the plugin entry in `~/.config/omarchy/shell.json` (hot-reloads on sav
 |-------------|---------|-----------------------------------------------------------|
 | `duration`  | `3500`  | milliseconds the toast stays up                           |
 | `position`  | `bottom-right` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`. Clears the bar on a shared edge. |
-| `window`    | `3000`  | milliseconds after the menu closes during which a launch counts |
+| `window`    | `3000`  | milliseconds after the menu closes during which a script or layer counts |
 | `showCount` | `true`  | show `×N` for how often that shortcut has been promoted   |
 
 ## IPC
@@ -111,6 +99,7 @@ manifest.json   service plugin, entry point Service.qml
 Service.qml     Hyprland event watcher, settings, counts, IPC
 Toast.qml       the themed card
 Promoter.js     pure logic: bind -> launch signature, matching, key chips
+bin/launches    prints the desktop id of each app the shell launches
 bin/keybinds    exports the machine's effective bindings as JSON (reuses the resolver behind SUPER + K)
 ```
 
