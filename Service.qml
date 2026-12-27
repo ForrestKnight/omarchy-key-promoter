@@ -6,25 +6,21 @@ import "Promoter.js" as Promoter
 
 // Key Promoter for Omarchy.
 //
-// Watches for the moment the Omarchy menu closes and, for a short window
-// afterwards, checks whether what happened next already has a keybinding:
-// a window opened (app or web app), a shell layer opened (emojis, clipboard),
-// or an omarchy-* script started (screenshot, color picker, lock). If so, it
-// shows the shortcut in a small themed toast.
-//
-// The menu closing is not enough on its own: dismissing it with Escape and
-// then pressing a shortcut looks the same from Hyprland's side. So a launch
-// also has to show it came from the shell, not from a keybinding:
-//   - windows: the menu's app list is the only thing in Omarchy that starts
-//     apps through `uwsm-app -- gtk-launch`, which systemd registers as a
-//     scope named app-*-gtk\x2dlaunch-*.scope. inotify on the app slice sees
-//     that scope appear before the window does. (Walking from the window back
-//     to a process would not work: a Chromium window belongs to the browser
-//     that was already running, however it was asked for.)
-//   - scripts: a process the shell started inherits the shell's environment,
-//     and omarchy-launch-shell sets QS_* variables Hyprland's never has.
-//   - layers (emojis, clipboard): no trace survives, so these still rely on
-//     the time window alone.
+// Notices when something that has a keybinding is started some other way, and
+// shows the shortcut in a small themed toast. Each kind of start has to show it
+// came from the shell, not from the keybinding itself:
+//   - apps from the menu, the dock or the app grid: all of them go through
+//     `uwsm-app -- gtk-launch -- <id>.desktop`, and keybindings never do.
+//     bin/launches reports the id the moment that happens, so this needs no
+//     window: an app that only gets focused, or is slow to open, counts too.
+//   - terminal apps, and menu entries that run a launcher script: not started
+//     by gtk-launch, so their window is traced to its process, which has to be
+//     new and carry the QS_* variables omarchy-launch-shell sets and
+//     Hyprland's environment never has.
+//   - omarchy-* scripts (screenshot, lock): the same variables, looked for in
+//     the process table for a short window after the menu closes.
+//   - layers (emojis, clipboard): no trace survives, so these rely on that
+//     time window alone.
 //
 // Bindings are read from this machine, not from Omarchy's defaults, via
 // bin/keybinds, which reuses the resolver behind SUPER + K.
@@ -51,6 +47,7 @@ Item {
   property bool showCount: true
 
   property var binds: []
+  property var defaults: ({})
   property var counts: ({})
   property double armedAt: 0
   property int psRuns: 0
@@ -72,6 +69,11 @@ Item {
   property bool launchWatchOk: false
   property int launchWatchRetries: 0
   property double launcherAt: 0
+  property string launcherId: ""
+  // How long after a launch its window may still turn up (as in the dock).
+  readonly property int launchTimeout: 10000
+  property string promotedCombo: ""
+  property double promotedAt: 0
 
   function applySettings(raw) {
     try {
@@ -95,7 +97,9 @@ Item {
 
   function loadBinds(raw) {
     try {
-      binds = Promoter.prepare(JSON.parse(raw || "{}"))
+      var data = JSON.parse(raw || "{}")
+      defaults = data.defaults || {}
+      binds = Promoter.prepare(data)
     } catch (err) {
       console.warn("key-promoter: could not parse keybinds:", err)
     }
@@ -127,14 +131,37 @@ Item {
     psTimer.stop()
   }
 
-  // Did the menu's app list launch something since (just before) it closed?
-  // Without a working watcher this cannot be known, so fall back to timing.
-  function fromLauncher() {
-    return !launchWatchOk || launcherAt >= armedAt - 1000
+  // The shell started an app; "?" means its id could not be read in time.
+  function launched(id) {
+    launcherId = id === "?" ? "" : id
+    launcherAt = Date.now()
+    if (!launcherId) return
+    var hit = Promoter.matchLaunch(binds, launcherId, DesktopEntries.byId(launcherId), defaults)
+    if (hit) promote(hit)
+  }
+
+  // A window of an app with a keybinding opened. Was it the shell's doing?
+  function windowOpened(address, entryId, bind) {
+    // Already announced when it was launched.
+    if (bind.combo === promotedCombo && Date.now() - promotedAt < launchTimeout) return
+    // The app launched last, when its command alone matched no bind (a wrapper
+    // script), or any window when the launched id could not be read.
+    var justLaunched = launcherAt > 0 && Date.now() - launcherAt < launchTimeout
+      && (!launcherId || launcherId === entryId)
+    if (launchWatchOk ? justLaunched : armed()) {
+      launcherAt = 0
+      promote(bind)
+    } else if (shellMarker && !originProc.running) {
+      originProc.bind = bind
+      originProc.address = address
+      originProc.running = true
+    }
   }
 
   function promote(bind) {
     disarm()
+    promotedCombo = bind.combo
+    promotedAt = Date.now()
     toast.show(bind.combo, bind.description, bump(bind.combo))
   }
 
@@ -150,14 +177,13 @@ Item {
       var data = String(event.data)
       if (name === "configreloaded") { bindsProc.running = true; return }
       if (name === "closelayer") { if (data === "omarchy-menu") service.arm(); return }
-      if (!service.armed()) return
       if (name === "openwindow") {
         var parts = event.parse(4)
         var cls = parts.length > 2 ? parts[2] : ""
         var entry = cls ? DesktopEntries.heuristicLookup(cls) : null
         var hit = Promoter.matchWindow(service.binds, cls, entry)
-        if (hit && service.fromLauncher()) service.promote(hit)
-      } else if (name === "openlayer") {
+        if (hit) service.windowOpened(parts[0], entry ? String(entry.id) : "", hit)
+      } else if (name === "openlayer" && service.armed()) {
         // The menu reopened (submenu, launcher); wait for what it does next.
         if (data === "omarchy-menu") { service.disarm(); return }
         var layerHit = Promoter.matchLayer(service.binds, data)
@@ -199,10 +225,26 @@ Item {
     }
   }
 
-  // Scope directories appearing under the app slice, one name per line.
+  // Exits 0 when the window belongs to a process that is new and was started by
+  // the shell. New matters: every later window of a browser once started from
+  // the dock belongs to that same process, keybinding or not.
+  Process {
+    id: originProc
+    property var bind: null
+    property string address: ""
+    command: ["bash", "-c", [
+      "pid=$(hyprctl clients -j | jq -r --arg a \"0x${1#0x}\" '.[] | select(.address == $a) | .pid')",
+      "[[ $pid =~ ^[1-9][0-9]*$ ]] || exit 1",
+      "(( $(ps -o etimes= -p \"$pid\") * 1000 <= $3 )) && grep -qsz \"^$2=\" \"/proc/$pid/environ\""
+    ].join("\n"), "origin", originProc.address, service.shellMarker, String(service.launchTimeout)]
+    onExited: function(exitCode) { if (exitCode === 0 && originProc.bind) service.promote(originProc.bind) }
+  }
+
+  // Desktop ids of apps the shell launches, one per line. pdeathsig, here and in
+  // the script, so a shell that is killed or restarted leaves no watcher behind.
   Process {
     id: launchWatch
-    command: ["inotifywait", "-m", "-q", "-e", "create", "--format", "%f", service.appSlice]
+    command: ["setpriv", "--pdeathsig", "TERM", "bash", service.pluginDir + "/bin/launches", service.appSlice]
     onStarted: { service.launchWatchOk = true; service.launchWatchRetries = 0 }
     onExited: {
       service.launchWatchOk = false
@@ -210,9 +252,9 @@ Item {
       else console.warn("key-promoter: launch watcher gave up; falling back to the time window alone")
     }
     stdout: SplitParser {
-      onRead: function(line) { if (Promoter.isLauncherScope(line)) service.launcherAt = Date.now() }
+      onRead: function(line) { if (line) service.launched(line) }
     }
-    stderr: StdioCollector { onStreamFinished: if (text.length) console.warn("key-promoter inotifywait:", text) }
+    stderr: StdioCollector { onStreamFinished: if (text.length) console.warn("key-promoter launches:", text) }
   }
 
   Timer {
@@ -267,6 +309,7 @@ Item {
         launchWatch: service.launchWatchOk,
         appSlice: service.appSlice,
         shellMarker: service.shellMarker,
+        lastLaunch: service.launcherId,
         msSinceLauncher: service.launcherAt ? Date.now() - service.launcherAt : null
       })
     }
