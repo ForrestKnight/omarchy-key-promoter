@@ -60,7 +60,15 @@ function webappSignature(url, cmd) {
 }
 
 function signatureForCommand(command, defaults) {
-  var tokens = stripWrappers(shellSplit(command))
+  return signatureForTokens(shellSplit(command), defaults)
+}
+
+function appSignature(value, cmd) {
+  return value ? { kind: "app", value: String(value).toLowerCase(), cmd: cmd } : { kind: "cmd", cmd: cmd }
+}
+
+function signatureForTokens(argv, defaults) {
+  var tokens = stripWrappers(argv)
   if (!tokens.length) return null
   var t0 = basename(tokens[0])
   var d = defaults || {}
@@ -78,9 +86,16 @@ function signatureForCommand(command, defaults) {
     var inner = tokens.length > 2 ? signatureForCommand(tokens.slice(2).join(" "), d) : null
     return inner || (tokens[1] ? { kind: "app", value: String(tokens[1]).toLowerCase(), cmd: t0 } : null)
   }
-  if (t0 === "omarchy-launch-browser") return { kind: "app", value: String(d.browser || "").toLowerCase(), cmd: t0 }
-  if (t0 === "omarchy-launch-nautilus" || t0 === "omarchy-launch-nautilus-cwd") return { kind: "app", value: "nautilus", cmd: t0 }
-  if (t0 === "omarchy-launch-terminal") return { kind: "cmd", cmd: t0 }
+  if (t0 === "xdg-terminal-exec") {
+    var at = Math.max(tokens.indexOf("-e"), tokens.indexOf("--"))
+    if (at > 0 && tokens[at + 1]) return { kind: "tui", value: "org.omarchy." + basename(tokens[at + 1]).toLowerCase(), cmd: t0 }
+    return appSignature(d.terminal, t0)
+  }
+  if (t0 === "omarchy-launch-browser") return appSignature(d.browser, t0)
+  if (t0 === "omarchy-launch-editor") return appSignature(d.editor, t0)
+  // With arguments it runs something in the terminal, which is not "Terminal".
+  if (t0 === "omarchy-launch-terminal") return appSignature(tokens.length === 1 ? d.terminal : "", t0)
+  if (d.launchers && d.launchers[t0]) return appSignature(d.launchers[t0], t0)
   if (t0.indexOf("omarchy-menu") === 0) return { kind: "menu", cmd: t0 }
   if (t0 === "omarchy-shell") {
     for (var i = 1; i < tokens.length; i++) {
@@ -91,11 +106,20 @@ function signatureForCommand(command, defaults) {
     return null
   }
   if (t0.indexOf("omarchy-") === 0) return { kind: "cmd", cmd: t0 }
+  // A browser started as a web app is that web app, not the browser.
+  for (var w = 1; w < tokens.length; w++) {
+    if (tokens[w].indexOf("--app=") === 0) return webappSignature(tokens[w].slice(6), t0)
+    if (tokens[w].indexOf("--app-id=") === 0) return null
+  }
   return { kind: "app", value: t0.toLowerCase(), cmd: t0 }
 }
 
 function signature(bind, defaults) {
-  if (!bind || bind.dispatcher !== "exec") return null
+  if (!bind) return null
+  // Omarchy's own panels: hl.dsp.global("omarchy:panel.omarchy.emojis")
+  var panel = bind.dispatcher === "lua" && /"omarchy:panel\.([a-z0-9_-]+)\.([a-z0-9_-]+)"/i.exec(bind.arg)
+  if (panel) return { kind: "layer", value: (panel[1] + "-" + panel[2]).toLowerCase(), cmd: "" }
+  if (bind.dispatcher !== "exec") return null
   return signatureForCommand(bind.arg, defaults)
 }
 
@@ -148,6 +172,36 @@ function pick(candidates) {
   return best ? best.bind : null
 }
 
+// The shell launched the app with desktop id `id`. `entry` is its DesktopEntry
+// (may be null). Its command is read the same way a bind's is, so wrappers like
+// omarchy-browser.desktop and web apps compare equal to the bind that runs them.
+function matchLaunch(binds, id, entry, defaults) {
+  var name = String(id || "").toLowerCase()
+  if (!name) return null
+  var argv = []
+  var raw = entry && entry.command ? entry.command : []
+  for (var a = 0; a < raw.length; a++) if (!/^%[a-z]$/i.test(String(raw[a]))) argv.push(String(raw[a]))
+  var e = signatureForTokens(argv, defaults) || { kind: "" }
+
+  var found = []
+  for (var i = 0; i < binds.length; i++) {
+    var s = binds[i].sig
+    if (!s) continue
+    var score = 0
+    if (s.kind === "app") {
+      if (s.value === name || (e.kind === "app" && s.value === e.value)) score = 20
+    } else if (s.kind === "webapp" && e.kind === "webapp") {
+      if (s.host === e.host) score = s.path === e.path ? 30 : 8
+    } else if (s.kind === "tui" && e.kind === "tui") {
+      if (s.value === e.value) score = 25
+    } else if (s.kind === "cmd" && e.kind === "cmd") {
+      if (s.cmd === e.cmd) score = 10
+    }
+    if (score) found.push({ score: score, bind: binds[i] })
+  }
+  return pick(found)
+}
+
 // A window with class `cls` appeared. `entry` is the DesktopEntry Quickshell
 // resolved for it (may be null); its command and id catch apps whose binary
 // name differs from the window class.
@@ -193,13 +247,6 @@ function matchLayer(binds, namespace) {
     if (s && s.kind === "layer" && s.value === ns) found.push({ score: 1, bind: binds[i] })
   }
   return pick(found)
-}
-
-// Name of a systemd unit uwsm created for `uwsm-app -- gtk-launch ...`, which
-// is how the shell's app list (and nothing else in Omarchy) starts apps.
-// systemd escapes the hyphen: app-Hyprland-gtk\x2dlaunch-0b3dedd1.scope
-function isLauncherScope(unitName) {
-  return /gtk(\\x2d|-)launch/i.test(String(unitName || ""))
 }
 
 // Process scan lines "<etimes> <tag> <args>": young omarchy-* scripts
