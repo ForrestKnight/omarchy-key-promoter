@@ -78,8 +78,8 @@ function signatureForCommand(command, defaults) {
     var inner = tokens.length > 2 ? signatureForCommand(tokens.slice(2).join(" "), d) : null
     return inner || (tokens[1] ? { kind: "app", value: String(tokens[1]).toLowerCase(), cmd: t0 } : null)
   }
-  if (t0 === "omarchy-launch-browser") return { kind: "app", value: String(d.browser || "").toLowerCase(), cmd: t0 }
-  if (t0 === "omarchy-launch-nautilus" || t0 === "omarchy-launch-nautilus-cwd") return { kind: "app", value: "nautilus", cmd: t0 }
+  if (t0 === "omarchy-launch-browser") { var b = String(d.browser || "").toLowerCase(); return { kind: "app", value: b === "omarchy-browser" ? "google-chrome" : b, cmd: t0 } }
+  if (t0 === "omarchy-launch-nautilus" || t0 === "omarchy-launch-nautilus-cwd" || t0 === "omarchy-launch-files" || t0 === "omarchy-launch-files-cwd") return { kind: "app", value: "folio", cmd: t0 }
   if (t0 === "omarchy-launch-terminal") return { kind: "cmd", cmd: t0 }
   if (t0.indexOf("omarchy-menu") === 0) return { kind: "menu", cmd: t0 }
   if (t0 === "omarchy-shell") {
