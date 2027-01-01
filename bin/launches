@@ -1,0 +1,43 @@
+#!/bin/bash
+# Print the desktop id of every app the shell launches, one per line, as it
+# happens. Usage: launches <app-graphical.slice cgroup dir>
+#
+# Omarchy's AppLibrary (the menu's app list, the dock, the app grid) starts apps
+# with `uwsm-app -- gtk-launch -- <id>.desktop`, which systemd puts in a scope of
+# its own named app-*-gtk\x2dlaunch-*.scope. Keybindings never go through
+# gtk-launch, so that scope is proof of where the launch came from, and the
+# command line of the process in it says which app was asked for.
+#
+# Prints "?" when gtk-launch was gone before its command line could be read.
+
+slice=$1
+set -o pipefail
+
+launched_id() {
+  local scope=$1 pid i argv pids
+  for _ in {1..40}; do
+    pids=()
+    mapfile -t pids 2>/dev/null <"$scope/cgroup.procs"
+    for pid in "${pids[@]}"; do
+      argv=()
+      mapfile -d '' -t argv 2>/dev/null <"/proc/$pid/cmdline"
+      # Matches gtk-launch itself and the systemd-run that is about to exec it.
+      for ((i = 0; i < ${#argv[@]}; i++)); do
+        [[ ${argv[i]##*/} == gtk-launch ]] || continue
+        [[ ${argv[i + 1]} == -- ]] && ((i++))
+        [[ -n ${argv[i + 1]} ]] || continue
+        printf '%s\n' "${argv[i + 1]%.desktop}"
+        return
+      done
+    done
+    [[ -d $scope ]] || break
+    sleep 0.005
+  done
+  echo "?"
+}
+
+# pdeathsig: inotifywait must not outlive this script.
+setpriv --pdeathsig TERM inotifywait -m -q -e create --format %f "$slice" |
+  while IFS= read -r name; do
+    [[ $name == app-*gtk\\x2dlaunch-*.scope ]] && launched_id "$slice/$name"
+  done

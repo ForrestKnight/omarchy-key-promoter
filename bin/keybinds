@@ -7,7 +7,8 @@
 #
 # {
 #   "binds": [{ "combo": "SUPER + B", "description": "Browser", "dispatcher": "exec", "arg": "uwsm-app -- chromium" }],
-#   "defaults": { "browser": "chromium", "editor": "nvim" }
+#   "defaults": { "browser": "chromium", "terminal": "kitty", "editor": "nvim",
+#                 "launchers": { "omarchy-launch-files": "nautilus" } }
 # }
 
 set -o pipefail
@@ -31,7 +32,10 @@ records() {
 
 default_browser() {
   local id
-  id=$(env -u BROWSER xdg-settings get default-web-browser 2>/dev/null)
+  # The default can be omarchy-browser.desktop, a wrapper around whichever
+  # browser is really configured; Omarchy's own resolver sees through it.
+  id=$(omarchy-cmd-default-browser 2>/dev/null)
+  [[ -z $id ]] && id=$(env -u BROWSER xdg-settings get default-web-browser 2>/dev/null)
   [[ -z $id ]] && id=$(xdg-mime query default x-scheme-handler/https 2>/dev/null)
   printf '%s' "${id%.desktop}"
 }
@@ -41,7 +45,30 @@ default_editor() {
   if [[ -f $file ]]; then head -n1 "$file"; else printf 'nvim'; fi
 }
 
-records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_editor)" '
+default_terminal() {
+  local id
+  id=$(xdg-terminal-exec --print-id 2>/dev/null | head -n1)
+  id=${id%%:*}
+  printf '%s' "${id%.desktop}"
+}
+
+# What the omarchy-launch-* scripts in the binds start, read from the scripts
+# themselves ("exec setsid uwsm-app -- folio"). Ones that pick the app at run
+# time (browser, terminal, editor, webapp) name no literal app and are left out.
+launchers() {
+  local name path app
+  cut -f3 | grep -oE '^omarchy-launch-[a-z0-9-]+' | sort -u | while read -r name; do
+    path=$(command -v "$name") || continue
+    app=$(grep -oE 'uwsm-app (-p [^ ]+ )?-- [^ "$]+' "$path" | head -n1)
+    app=${app##* }
+    [[ -n $app ]] && printf '%s\t%s\n' "$name" "${app##*/}"
+  done | jq -Rn '[inputs | split("\t") | { (.[0]): .[1] }] | add // {}'
+}
+
+all_records=$(records) || exit 1
+
+printf '%s\n' "$all_records" | jq -Rn --arg browser "$(default_browser)" --arg terminal "$(default_terminal)" \
+  --arg editor "$(default_editor)" --argjson launchers "$(launchers <<<"$all_records")" '
   {
     binds: [
       inputs
@@ -55,5 +82,5 @@ records | jq -Rn --arg browser "$(default_browser)" --arg editor "$(default_edit
           arg: ($f[2:] | join("\t"))
         }
     ],
-    defaults: { browser: $browser, editor: $editor }
+    defaults: { browser: $browser, terminal: $terminal, editor: $editor, launchers: $launchers }
   }'
